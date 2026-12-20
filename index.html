@@ -50,12 +50,30 @@ label{display:block;font-weight:600;margin-bottom:6px}
 .pl{flex:none;min-width:84px;padding:8px 10px;border-radius:14px;background:#00000038;border:2px solid transparent;font-size:13px;line-height:1.35;scroll-snap-align:start}
 .pl b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:110px}
 .pl.turn{border-color:var(--hi);background:#ffd84a22}
+.pl{border-top:5px solid var(--pc,#fff3)}
+.pl.turn{border-top-color:var(--pc)}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--pc);margin-right:8px;vertical-align:0}
 .pl.me b::after{content:" (you)";font-weight:400;color:var(--mute)}
-.table{flex:1;min-height:200px;border-radius:24px;background:#00000026;border:1px solid #ffffff14;padding:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
+.table{flex:1;border-radius:24px;background:#00000026;border:1px solid #ffffff14;padding:10px 10px 14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+.ring{position:relative;width:100%;max-width:440px;aspect-ratio:1/.95;margin:30px 0 40px}
+.ring .seat{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;z-index:1}
+.ring .seat .card{--w:clamp(54px,15.5vw,80px);box-shadow:0 0 0 3px var(--pc),0 6px 14px #0006}
+.ring .tag{position:relative;z-index:2;font-size:12px;font-weight:700;line-height:1;padding:3px 7px;border-radius:99px;background:var(--pc);color:#10221a;max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ring .seat.win{z-index:3}
+.ring .seat.win .card{box-shadow:0 0 0 5px var(--hi),0 0 22px 8px #ffd84acc,0 0 46px 14px #ffd84a66;transform:scale(1.1)}
+.ring .seat.win .tag{background:var(--hi)}
+.ring .seat.in{animation:slide .38s cubic-bezier(.2,.8,.3,1) both}
+@keyframes slide{from{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) rotate(var(--rz));opacity:.2}}
+.deck{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:clamp(84px,24vw,116px);height:clamp(84px,24vw,116px)}
+.deck .card{position:absolute;--w:clamp(46px,13vw,64px);left:8%;top:6%}
+.deck .card.back:nth-child(2){left:calc(8% + 2px);top:calc(6% - 2px)}
+.deck .card.back:nth-child(3){left:calc(8% + 4px);top:calc(6% - 4px)}
+.deck .card.tc{left:34%;top:20%;transform:rotate(14deg);box-shadow:0 0 0 2px var(--hi),0 6px 14px #0006}
+.deck span.lbl{position:absolute;left:0;right:0;bottom:-14px;text-align:center;font-size:12px;color:var(--mute)}
 .trick{display:flex;flex-wrap:wrap;justify-content:center;gap:12px 10px}
 .trick .card{--w:clamp(58px,17vw,92px)}
 .slot{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:13px;max-width:96px;text-align:center}
-.slot.win .card{box-shadow:0 0 0 3px var(--hi),0 6px 14px #0005}
+.slot.win .card{box-shadow:0 0 0 5px var(--hi),0 0 22px 8px #ffd84acc}
 .msg{font-weight:600;text-align:center;font-size:17px}
 .msg.go{color:var(--hi)}
 .bids{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
@@ -79,7 +97,7 @@ td.hit{color:var(--hi);font-weight:700}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1b1b1b;color:#fff;padding:10px 16px;border-radius:12px;z-index:9;font-size:15px;max-width:90vw}
 .code{font:900 44px/1 "Playfair Display",serif;letter-spacing:.12em;color:var(--hi)}
 ol.lobby{margin:0;padding-left:22px;font-size:18px;line-height:1.8}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -93,6 +111,8 @@ ol.lobby{margin:0;padding-left:22px;font-size:18px;line-height:1.8}
 {
 const $app = document.getElementById('app');
 const SYM = {S:'♠',H:'♥',D:'♦',C:'♣'};
+const COLORS = ['#ff7b72','#4dabf7','#b197fc','#63e6be','#ffa94d','#f783ac','#e9ecef'];
+let lastShown = [];
 const SUITNAME = {S:'Spades',H:'Hearts',D:'Diamonds',C:'Clubs'};
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store = { get(k){ try{return localStorage.getItem(k)}catch{return null} }, set(k,v){ try{localStorage.setItem(k,v)}catch{} } };
@@ -334,7 +354,7 @@ function renderLobby(){
     </div>
     <div class="panel stack">
       <h2>At the table (${lobby.length}/7)</h2>
-      <ol class="lobby">${lobby.slice(0,7).map(p=>`<li>${esc(p.name)}${p.id===game.host?' <span class="mute">· host</span>':''}${p.id===me?' <span class="mute">· you</span>':''}</li>`).join('') || '<li class="mute">Nobody yet</li>'}</ol>
+      <ol class="lobby">${lobby.slice(0,7).map(p=>`<li><span class="dot" style="--pc:${COLORS[lobby.indexOf(p)%7]}"></span>${esc(p.name)}${p.id===game.host?' <span class="mute">· host</span>':''}${p.id===me?' <span class="mute">· you</span>':''}</li>`).join('') || '<li class="mute">Nobody yet</li>'}</ol>
       ${lobby.length>7?`<p class="mute">Only the first 7 can play.</p>`:''}
       ${!inIt ? `<p class="mute">The table is full, so you're watching.</p>` : ''}
       ${host ? `<button data-act="start" ${n<2?'disabled':''}>Deal the first round${n<2?' (need 2+ players)':''}</button>` : `<p class="mute">Waiting for the host to deal…</p>`}
@@ -353,7 +373,7 @@ function renderGame(){
   const chips = ps.map((p,i)=>{
     const bid = g.bids[p.id], won = g.won[p.id];
     const isTurn = (g.status==='bid'||g.status==='play') && i===g.turn;
-    return `<div class="pl ${isTurn?'turn':''} ${p.id===me?'me':''}">
+    return `<div class="pl ${isTurn?'turn':''} ${p.id===me?'me':''}" style="--pc:${COLORS[i%7]}">
       <b>${esc(p.name)}</b>${g.online && !g.online.includes(p.id) ? '<span class="mute">Away</span><br>' : ''}
       ${i===g.dealer?'<span class="mute">Dealer</span><br>':''}
       Bid ${bid==null?'–':bid} · Won ${won}<br>
@@ -363,7 +383,16 @@ function renderGame(){
   // the table
   let shown = g.trick, winner = null;
   if (!shown.length && g.lastTrick) { shown = g.lastTrick.cards; winner = g.lastTrick.winner; }
-  const trickHTML = shown.map(t=>`<div class="slot ${t.id===winner?'win':''}">${cardHTML(t.card)}<span>${esc(nameOf(t.id))}</span></div>`).join('');
+  const mi = Math.max(0, ps.findIndex(p=>p.id===me));
+  const seatPos = i => { const a = Math.PI/2 + ((i - mi + n) % n) * 2*Math.PI/n; return [Math.cos(a), Math.sin(a)]; };
+  const keys = shown.map(t=>t.id+':'+t.card), prev = new Set(lastShown);
+  lastShown = keys;
+  const trickHTML = shown.map((t,k)=>{
+    const i = ps.findIndex(p=>p.id===t.id), [cx, cy] = seatPos(i);
+    const isNew = !prev.has(keys[k]);
+    return `<div class="seat ${t.id===winner?'win':''} ${isNew?'in':''}" style="left:${50+cx*38}%;top:${50+cy*39}%;--pc:${COLORS[i%7]};--dx:${Math.round(cx*120)}px;--dy:${Math.round(cy*160)}px;--rz:${Math.round(cx*-25)}deg">${cardHTML(t.card)}<span class="tag">${t.id===me?(t.id===winner?'You win':'You'):esc(nameOf(t.id))+(t.id===winner?' wins':'')}</span></div>`;
+  }).join('');
+  const deckHTML = `<div class="deck">${cardHTML(null)}${cardHTML(null)}${cardHTML(null)}${cardHTML(g.trumpCard,'tc')}</div>`;
   let msg = '', go = false, reviewBtn = '';
   if (g.status==='bid') {
     if (myTurn) { msg = `Your call: how many tricks will you win?`; go = true; }
@@ -383,11 +412,11 @@ function renderGame(){
   $app.innerHTML = `
     <div class="top">
       <div><h2>Round ${g.round+1} of 7</h2><p class="mute">${g.cards} card${g.cards>1?'s':''} each · ${Object.keys(g.bids).length===n?`${totalBid} called for ${g.cards}`:'declaring'}</p></div>
-      <div class="trump"><div><p class="mute" style="font-size:13px">Trumps</p><b>${trumpTxt}</b></div>${cardHTML(g.trumpCard,'sm')}</div>
+      <div class="trump"><div><p class="mute" style="font-size:13px">Trumps</p><b>${trumpTxt}</b></div></div>
     </div>
     <div class="players">${chips}</div>
     <section class="table">
-      <div class="trick">${trickHTML || '<p class="mute">The table is clear</p>'}</div>
+      <div class="ring">${deckHTML}${trickHTML}</div>
       <p class="msg ${go?'go':''}">${msg}</p>
       ${bidBox}${reviewBtn}
     </section>
