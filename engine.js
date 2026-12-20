@@ -128,17 +128,25 @@
     }
     return {
       ...next, scores, history: [...s.history, row],
-      status: s.round === ROUNDS - 1 ? 'over' : 'roundEnd'
+      status: s.round === ROUNDS - 1 ? 'over' : 'roundEnd', reviewed: false
     };
+  }
+
+  // The last trick stays on the table until its winner (or the host) opens the scores.
+  function reviewScores(s, id) {
+    if (s.status !== 'roundEnd' && s.status !== 'over') throw new Error('Round not finished');
+    if (id !== s.lastTrick?.winner && id !== s.host) throw new Error('The last trick winner opens the scores');
+    return { ...s, reviewed: true, seq: s.seq + 1 };
   }
 
   function nextRound(s, rand) {
     if (s.status !== 'roundEnd') throw new Error('Round not finished');
+    if (s.reviewed === false) throw new Error('Review the scores first');
     return dealRound({ ...s, round: s.round + 1 }, rand);
   }
 
   const api = { SUITS, RANKS, ROUNDS, isJoker, suitOf, rankOf, value, newDeck, shuffle, sortHand,
-    newGame, placeBid, legalCards, ledSuit, trickWinner, playCard, nextRound };
+    newGame, placeBid, reviewScores, legalCards, ledSuit, trickWinner, playCard, nextRound };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Daas = api;
 })(this);

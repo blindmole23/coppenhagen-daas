@@ -52,17 +52,19 @@ label{display:block;font-weight:600;margin-bottom:6px}
 .pl.turn{border-color:var(--hi);background:#ffd84a22}
 .pl.me b::after{content:" (you)";font-weight:400;color:var(--mute)}
 .table{flex:1;min-height:200px;border-radius:24px;background:#00000026;border:1px solid #ffffff14;padding:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
-.trick{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 8px}
-.slot{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;max-width:84px;text-align:center}
+.trick{display:flex;flex-wrap:wrap;justify-content:center;gap:12px 10px}
+.trick .card{--w:clamp(58px,17vw,92px)}
+.slot{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:13px;max-width:96px;text-align:center}
 .slot.win .card{box-shadow:0 0 0 3px var(--hi),0 6px 14px #0005}
 .msg{font-weight:600;text-align:center;font-size:17px}
 .msg.go{color:var(--hi)}
 .bids{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 .bids button{min-width:52px;font-size:18px}
 .hand{display:flex;justify-content:center;padding:14px 2px 4px;gap:0}
-.hand .card{margin:0 -4px;transition:transform .12s}
+.hand .card{--w:min(104px,calc((min(100vw,760px) - 28px)/(var(--n,7)*.7 + .3)));margin-right:calc(var(--w)*-.3);transition:transform .12s}
+.hand .card:last-child{margin-right:0}
 .hand .card.no{filter:brightness(.55)}
-.hand .card.sel{transform:translateY(-14px)}
+.hand .card.sel{transform:translateY(-18px)}
 .hand .card.ok{cursor:pointer}
 .bar{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
 /* scores */
@@ -141,7 +143,7 @@ function netHTML(){
 function teardown(){
   clearInterval(beatT); beatT = null;
   try { client?.end(true); } catch {}
-  client = null; seen = {}; hostSeen = 0; gotState = false; isHost = false; hostState = null; game = null; lobby = []; sel = null;
+  client = null; seen = {}; hostSeen = 0; lastJson = ''; gotState = false; isHost = false; hostState = null; game = null; lobby = []; sel = null;
 }
 
 addEventListener('hashchange', route);
@@ -192,6 +194,7 @@ function hostHandle(pid, m){
     else if (m.t === 'start') { if (pid !== s.host || s.status !== 'lobby') return; if (s.players.length < 2) throw new Error('Need 2 or more players'); next = { ...Daas.newGame(s.players), host: s.host }; }
     else if (m.t === 'bid') next = Daas.placeBid(s, pid, m.v);
     else if (m.t === 'play') next = Daas.playCard(s, pid, m.c);
+    else if (m.t === 'review') next = Daas.reviewScores(s, pid);
     else if (m.t === 'next') next = Daas.nextRound(s);
     else if (m.t === 'again') { if (pid !== s.host) return; next = { ...Daas.newGame(s.players), host: s.host }; }
     if (next) { next.seq = (s.seq || 0) + 1; hostState = next; }
@@ -240,7 +243,11 @@ addEventListener('visibilitychange', () => {
   else if (isHost) { beat(); publish(false, true); } else hello();
 });
 
+let lastJson = '';
 function receive(g){
+  const j = JSON.stringify(g);
+  if (j === lastJson) return;             // heartbeat with nothing new: don't redraw under someone's finger
+  lastJson = j;
   if (game && g.seq !== game.seq) sel = null;
   game = g; lobby = g.status === 'lobby' ? g.players : [];
   render();
@@ -357,7 +364,7 @@ function renderGame(){
   let shown = g.trick, winner = null;
   if (!shown.length && g.lastTrick) { shown = g.lastTrick.cards; winner = g.lastTrick.winner; }
   const trickHTML = shown.map(t=>`<div class="slot ${t.id===winner?'win':''}">${cardHTML(t.card)}<span>${esc(nameOf(t.id))}</span></div>`).join('');
-  let msg = '', go = false;
+  let msg = '', go = false, reviewBtn = '';
   if (g.status==='bid') {
     if (myTurn) { msg = `Your call: how many tricks will you win?`; go = true; }
     else msg = `${esc(nameOf(turnId))} is declaring…`;
@@ -366,7 +373,8 @@ function renderGame(){
     if (myTurn) { msg += g.trick.length ? 'Your turn: play a card' : 'Your lead: play any card'; go = true; }
     else msg += `${esc(nameOf(turnId))} to play`;
   } else if (g.status==='roundEnd' || g.status==='over') {
-    msg = winner ? `${esc(nameOf(winner))} takes the last trick.` : 'Round over';
+    msg = winner ? (winner===me ? 'You take the last trick.' : `${esc(nameOf(winner))} takes the last trick.`) : 'Round over';
+    if (g.reviewed === false) { if (winner===me || g.host===me) { reviewBtn = `<button data-act="review">Review scores</button>`; go = true; } else msg += ` Waiting for them to open the scores…`; }
   }
   const totalBid = Object.values(g.bids).reduce((a,b)=>a+b,0);
   const bidBox = (g.status==='bid' && myTurn) ? `<div class="bids">${Array.from({length:g.cards+1},(_, k)=>`<button data-act="bid" data-v="${k}">${k}</button>`).join('')}</div>` : '';
@@ -381,17 +389,17 @@ function renderGame(){
     <section class="table">
       <div class="trick">${trickHTML || '<p class="mute">The table is clear</p>'}</div>
       <p class="msg ${go?'go':''}">${msg}</p>
-      ${bidBox}
+      ${bidBox}${reviewBtn}
     </section>
     ${mine ? `
-    <div class="hand" id="hand">${hand.map(c=>{
+    <div class="hand" id="hand" style="--n:${hand.length}">${hand.map(c=>{
       const ok = legal.includes(c);
       return cardHTML(c, `${ok?'ok':''} ${g.status==='play'&&myTurn&&!ok?'no':''} ${sel===c?'sel':''}`, ok?`role="button" tabindex="0" data-act="card" data-c="${c}"`:'');
     }).join('') || (g.status==='play'||g.status==='bid'?'':'')}</div>
     <div class="bar">${sel?`<button data-act="play">Play this card</button>`:''}<button class="ghost" data-act="scores">Scores</button></div>`
     : `<p class="mute" style="text-align:center">You're watching this game.</p><div class="bar"><button class="ghost" data-act="scores">Scores</button></div>`}
     ${netHTML()}
-    ${(g.status==='roundEnd'||g.status==='over'||showScores) ? scoresOverlay() : ''}`;
+    ${(((g.status==='roundEnd'||g.status==='over') && g.reviewed!==false)||showScores) ? scoresOverlay() : ''}`;
 }
 
 function scoresOverlay(){
@@ -432,6 +440,7 @@ document.addEventListener('click', e => {
     else { sel = c; renderGame(); }
   }
   else if (a==='play' && sel) send({ t:'play', c: sel });
+  else if (a==='review') send({ t:'review' });
   else if (a==='next') send({ t:'next' });
   else if (a==='scores') { showScores = !showScores; renderGame(); }
   else if (a==='again') send({ t:'again' });
