@@ -86,7 +86,7 @@ ol.lobby{margin:0;padding-left:22px;font-size:18px;line-height:1.8}
   <p class="mute">Loading the card table…</p>
 </main>
 <script src="engine.js"></script>
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script>
 {
 const $app = document.getElementById('app');
@@ -95,8 +95,8 @@ const SUITNAME = {S:'Spades',H:'Hearts',D:'Diamonds',C:'Clubs'};
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store = { get(k){ try{return localStorage.getItem(k)}catch{return null} }, set(k,v){ try{localStorage.setItem(k,v)}catch{} } };
 
-let peer = null, me = null, code = null, game = null, lobby = [], sel = null, showScores = false;
-let isHost = false, hostState = null, conn = null, conns = {}, netStatus = 'offline', retryT = null;
+let me = null, code = null, game = null, lobby = [], sel = null, showScores = false;
+let isHost = false, hostState = null, netStatus = 'offline';
 me = store.get('daas-id') || ('p' + Math.random().toString(36).slice(2,10)); store.set('daas-id', me);
 
 function toast(t){
@@ -113,27 +113,35 @@ function cardHTML(c, cls='', attrs=''){
 
 const nameOf = id => (game?.players.find(p=>p.id===id)?.name) || 'Someone';
 
-// ---------- connection: the host's phone runs the game, others link to it directly ----------
+// ---------- connection: the host's phone runs the game; every phone talks through a public relay ----------
 const params = new URLSearchParams(location.search);
-function makePeer(id){
-  const opts = { debug: 0 };
-  const srv = params.get('server');            // only used for local testing
-  if (srv) { const [h, p] = srv.split(':'); Object.assign(opts, { host: h, port: +p || 9000, path: '/', secure: false }); }
-  return id ? new Peer(id, opts) : new Peer(opts);
+const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+const brokerUrl = params.get('broker') || BROKERS[0];   // ?broker= is only for testing
+const topic = (...p) => ['coppenhagen-daas/v2', code, ...p].join('/');
+let client = null, seen = {}, hostSeen = 0, beatT = null, gotState = false;
+
+function connectRelay(onUp){
+  client = mqtt.connect(brokerUrl, { clientId: 'cd-' + Math.random().toString(36).slice(2, 12), keepalive: 30, reconnectPeriod: 2000, connectTimeout: 10000, clean: true });
+  client.on('connect', () => { setStatus(isHost || hostFresh() ? 'online' : 'away'); onUp(); });
+  client.on('offline', () => setStatus('offline'));
+  client.on('reconnect', () => setStatus('offline'));
+  client.on('error', () => setStatus('offline'));
+  client.on('message', (t, buf, pk) => { let m; try { m = JSON.parse(buf.toString()); } catch { return; } onRelay(t, m, pk?.retain); });
 }
-const hostPeerId = c => 'coppenhagen-daas-' + c.toLowerCase();
+const pub = (t, m, retain = false) => { if (client?.connected) client.publish(t, JSON.stringify(m), { qos: 1, retain }); };
+const hostFresh = () => Date.now() - hostSeen < 45000;
 
 function setStatus(s){ netStatus = s; const el = document.getElementById('net'); if (el) el.outerHTML = netHTML(); }
 function netHTML(){
   if (!code) return '';
-  const t = { online: '', offline: 'Reconnecting…', away: 'Waiting for the host’s phone… keep their screen on', claiming: 'Opening your table…' }[netStatus] ?? '';
+  const t = { online: '', offline: 'Reconnecting…', away: 'Waiting for the host’s phone… they need the game open', claiming: 'Opening your table…' }[netStatus] ?? '';
   return `<p id="net" class="net ${t?'on':''}">${t}</p>`;
 }
 
 function teardown(){
-  clearTimeout(retryT); retryT = null;
-  try { peer?.destroy(); } catch {}
-  peer = null; conn = null; conns = {}; isHost = false; hostState = null; game = null; lobby = []; sel = null;
+  clearInterval(beatT); beatT = null;
+  try { client?.end(true); } catch {}
+  client = null; seen = {}; hostSeen = 0; gotState = false; isHost = false; hostState = null; game = null; lobby = []; sel = null;
 }
 
 addEventListener('hashchange', route);
@@ -149,24 +157,22 @@ function route(){
   startPlayer();
 }
 
+function onRelay(t, m, retained){
+  if (isHost) { if (t === topic('act') && typeof m?.pid === 'string') { seen[m.pid] = Date.now(); hostHandle(m.pid, m); } return; }
+  if (t === topic('host')) { const was = hostFresh(); hostSeen = Math.max(hostSeen, retained ? Math.min(Date.now(), m.at || 0) : Date.now()); if (!was && hostFresh()) { setStatus('online'); hello(); } }
+  else if (t === topic('s', me)) { if (m.seq != null) { hostSeen = Date.now(); gotState = true; setStatus('online'); receive(m); } else if (m.err) toast(m.err); }
+}
+
 // ----- host -----
 function startHost(state){
-  isHost = true; hostState = state; publish(false);
-  setStatus('claiming');
-  peer = makePeer(hostPeerId(code));
-  peer.on('open', () => { setStatus('online'); });
-  peer.on('connection', c => {
-    c.on('data', m => { if (m?.t === 'hello' && typeof m.pid === 'string') { c.pid = m.pid; conns[m.pid] = c; } if (c.pid) hostHandle(c.pid, m); });
-    c.on('close', () => { if (conns[c.pid] === c) delete conns[c.pid]; publish(false); });
+  isHost = true; hostState = state; setStatus('claiming'); receive(viewFor(me));
+  connectRelay(() => {
+    client.subscribe(topic('act'), { qos: 1 });
+    beat(); publish(false);
   });
-  peer.on('disconnected', () => { setStatus('offline'); setTimeout(() => { try { peer && !peer.destroyed && peer.reconnect(); } catch {} }, 1500); });
-  peer.on('error', e => {
-    if (e.type === 'unavailable-id') {                 // our old link is still closing: try again shortly
-      setStatus('claiming'); try { peer.destroy(); } catch {}
-      retryT = setTimeout(() => startHost(hostState), 3000);
-    } else if (e.type !== 'peer-unavailable') { setStatus('offline'); }
-  });
+  clearInterval(beatT); beatT = setInterval(() => { beat(); publish(false, true); }, 15000);
 }
+function beat(){ pub(topic('host'), { at: Date.now() }, true); }
 
 function hostHandle(pid, m){
   const s = hostState;
@@ -176,11 +182,13 @@ function hostHandle(pid, m){
       const name = String(m.name || '').trim().slice(0, 16) || 'Player';
       if (s.status === 'lobby') {
         const i = s.players.findIndex(p => p.id === pid);
-        if (i >= 0) next = { ...s, players: s.players.map(p => p.id === pid ? { ...p, name } : p) };
+        if (i >= 0) next = s.players[i].name === name ? null : { ...s, players: s.players.map(p => p.id === pid ? { ...p, name } : p) };
         else if (s.players.length < 7) next = { ...s, players: [...s.players, { id: pid, name }] };
-        else return sendTo(pid, { t: 'err', m: 'The table is full (7 players)' });
+        else return sendTo(pid, { err: 'The table is full (7 players)' });
       }
+      if (!next) return publishTo(pid);
     }
+    else if (m.t === 'ping') return;
     else if (m.t === 'start') { if (pid !== s.host || s.status !== 'lobby') return; if (s.players.length < 2) throw new Error('Need 2 or more players'); next = { ...Daas.newGame(s.players), host: s.host }; }
     else if (m.t === 'bid') next = Daas.placeBid(s, pid, m.v);
     else if (m.t === 'play') next = Daas.playCard(s, pid, m.c);
@@ -188,53 +196,48 @@ function hostHandle(pid, m){
     else if (m.t === 'again') { if (pid !== s.host) return; next = { ...Daas.newGame(s.players), host: s.host }; }
     if (next) { next.seq = (s.seq || 0) + 1; hostState = next; }
     publish(!!next);
-  } catch (e) { pid === me ? toast(e.message) : sendTo(pid, { t: 'err', m: e.message }); publish(false); }
+  } catch (e) { pid === me ? toast(e.message) : sendTo(pid, { err: e.message }); }
 }
 
+const onlineIds = () => [hostState.host, ...Object.keys(seen).filter(p => Date.now() - seen[p] < 50000)];
 function viewFor(pid){
-  const s = hostState, v = { ...s, online: [s.host, ...Object.keys(conns)] };
+  const s = hostState, v = { ...s, online: onlineIds() };
   if (s.hands) v.hands = { [pid]: s.hands[pid] || [] };   // each phone only gets its own hand
   return v;
 }
-function sendTo(pid, msg){ const c = conns[pid]; if (c?.open) try { c.send(msg); } catch {} }
-function publish(changed){
+function sendTo(pid, msg){ pub(topic('s', pid), msg); }
+function publishTo(pid){ pub(topic('s', pid), viewFor(pid), true); }
+function publish(changed, quiet){
   if (changed) store.set('daas-host-' + code, JSON.stringify(hostState));
-  for (const pid in conns) sendTo(pid, { t: 'state', g: viewFor(pid) });
-  receive(viewFor(me));
+  const ids = new Set([...hostState.players.map(p => p.id), ...Object.keys(seen)]);
+  ids.delete(me);
+  ids.forEach(publishTo);
+  if (!quiet) receive(viewFor(me));
 }
 
 // ----- player -----
+function hello(){ pub(topic('act'), { t: 'hello', pid: me, name: store.get('daas-name') || 'Player' }); }
 function startPlayer(){
   isHost = false;
   $app.innerHTML = `<h1>Coppenhagen Daas</h1><p class="mute">Finding game ${esc(code)}…</p>${netHTML()}`;
-  peer = makePeer();
-  peer.on('open', connect);
-  peer.on('disconnected', () => { setStatus('offline'); setTimeout(() => { try { peer && !peer.destroyed && peer.reconnect(); } catch {} }, 1500); });
-  peer.on('error', e => {
-    if (e.type === 'peer-unavailable') { setStatus('away'); if (!game) $app.innerHTML = `<h1>Coppenhagen Daas</h1><p class="panel">Can't find game ${esc(code)} yet. The host needs the game open on their phone. Still trying…</p><button class="ghost" data-act="home">Back</button>`; }
-    else setStatus('offline');
-    later();
+  connectRelay(() => {
+    client.subscribe([topic('s', me), topic('host')], { qos: 1 });
+    hello();
   });
-}
-function later(){ clearTimeout(retryT); retryT = setTimeout(connect, 2500); }
-function connect(){
-  if (!peer || peer.destroyed || isHost) return;
-  if (peer.disconnected) { try { peer.reconnect(); } catch {} return later(); }
-  if (conn?.open) return;
-  try { conn?.close(); } catch {}
-  const c = conn = peer.connect(hostPeerId(code), { reliable: true });
-  c.on('open', () => { setStatus('online'); c.send({ t: 'hello', pid: me, name: store.get('daas-name') || 'Player' }); });
-  c.on('data', m => {
-    if (m?.t === 'state') receive(m.g);
-    else if (m?.t === 'err') toast(m.m);
-  });
-  c.on('close', () => { if (conn === c) { setStatus('offline'); later(); } });
-  c.on('error', () => { if (conn === c) later(); });
+  clearInterval(beatT);
+  beatT = setInterval(() => {
+    if (!client?.connected) return;
+    if (!gotState) hello(); else pub(topic('act'), { t: 'ping', pid: me });
+    if (!hostFresh()) {
+      setStatus('away');
+      if (!game) $app.innerHTML = `<h1>Coppenhagen Daas</h1><p class="panel">Can't find game ${esc(code)} yet. The host needs the game open on their phone. Still trying…</p><button class="ghost" data-act="home">Back</button>`;
+    }
+  }, gotState ? 20000 : 5000);
 }
 addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || !peer) return;
-  if (peer.disconnected) try { peer.reconnect(); } catch {}
-  if (!isHost) connect();
+  if (document.visibilityState !== 'visible' || !client) return;
+  if (!client.connected) try { client.reconnect(); } catch {}
+  else if (isHost) { beat(); publish(false, true); } else hello();
 });
 
 function receive(g){
@@ -245,8 +248,8 @@ function receive(g){
 
 function send(msg){
   if (isHost) return hostHandle(me, msg);
-  if (!conn?.open) { toast('Not connected to the host yet'); return connect(); }
-  conn.send(msg);
+  if (!client?.connected) return toast('Not connected yet, try again in a moment');
+  pub(topic('act'), { ...msg, pid: me });
 }
 
 // ---------- screens ----------
